@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Device tree for LP_IMX8_LA9310_V001 (i.MX8MP-EVK pinout + LA9310 PCIe baseband + GC0851 RF)
+ */
+
+/dts-v1/;
+
+#include "imx8mp-evk.dts"
+
+/ {
+	model = "LP i.MX8MPlus LA9310 board";
+	/*
+	 * Do NOT include "fsl,imx8mp-sdr": this kernel's RFNM hacks in
+	 * phy-fsl-imx8-pcie.c and tcpm.c match "fsl,imx8mp-sdr" and probe
+	 * an uninitialized RFNM bootconfig region (0xBEC00000), causing
+	 * infinite PCIe PHY -EPROBE_DEFER on cold boots when DRAM powers on
+	 * with 0xFF.
+	 */
+	compatible = "lp,imx8mp-la9310", "fsl,imx8mp-evk", "fsl,imx8mp";
+
+	/* Physical DRAM populated on LP_IMX8_LA9310_V001: Samsung K4F6E3S4HM-MGCJ (2 GiB) */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x0 0x80000000>;
+	};
+
+	reserved-memory {
+		/delete-node/ dsp@92400000;
+		/delete-node/ dsp_reserved_heap;
+		/delete-node/ vdev0vring0@942f0000;
+		/delete-node/ vdev0vring1@942f8000;
+		/delete-node/ vdev0buffer@94300000;
+
+		/* Override EVK's 960 MiB CMA down to 128 MiB within the real 2 GiB RAM */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0 0x08000000>;
+			alloc-ranges = <0 0x40000000 0 0x80000000>;
+			linux,cma-default;
+		};
+
+		vdev0vring0: vdev0vring0@55000000 {
+			reg = <0 0x55000000 0 0x8000>;
+			no-map;
+		};
+
+		vdev0vring1: vdev0vring1@55008000 {
+			reg = <0 0x55008000 0 0x8000>;
+			no-map;
+		};
+
+		rsc_table: rsc_table@550ff000 {
+			reg = <0 0x550ff000 0 0x1000>;
+			no-map;
+		};
+
+		vdevbuffer: vdevbuffer@55400000 {
+			compatible = "shared-dma-pool";
+			reg = <0 0x55400000 0 0x100000>;
+			no-map;
+		};
+	};
+
+	imx8mp-cm7 {
+		compatible = "fsl,imx8mn-cm7";
+		rsc-da = <0x55000000>;
+		/*
+		 * Use IMX8MP_CLK_M7_CORE (registered at CCM 0x8080; IMX8MP_CLK_M7_DIV
+		 * is unpopulated in clk-imx8mp.c) and parent it to sys_pll1_800m so M7
+		 * runs at its rated 800 MHz instead of the 200 MHz reset default.
+		 */
+		clocks = <&clk IMX8MP_CLK_M7_CORE>;
+		assigned-clocks = <&clk IMX8MP_CLK_M7_CORE>;
+		assigned-clock-parents = <&clk IMX8MP_SYS_PLL1_800M>;
+		assigned-clock-rates = <800000000>;
+		mbox-names = "tx", "rx", "rxdb";
+		mboxes = <&mu 0 1>, <&mu 1 1>, <&mu 3 1>;
+		memory-region = <&vdevbuffer>, <&vdev0vring0>,
+				<&vdev0vring1>, <&rsc_table>;
+		status = "okay";
+	};
+
+	cbtl04gp {
+		status = "disabled";
+		/delete-node/ port;
+	};
+
+	sound-bt-sco {
+		status = "disabled";
+	};
+
+	sound-micfil {
+		status = "disabled";
+	};
+
+	sound-wm8960 {
+		status = "disabled";
+	};
+
+	sound-xcvr {
+		status = "disabled";
+	};
+
+	/* AU5614B clock generator reset release (GPIO1_IO15 -> Au5508_A_RSTB, active-low) */
+	reg_clk_au5614: regulator-clk-au5614 {
+		compatible = "regulator-fixed";
+		regulator-name = "au5614-rstb";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_clk_au5614>;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&gpio1 15 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	/* LA9310 power rails enable (GPIO1_IO14 -> PWR_EN_LA -> 1V8_DIG, XVDD1V35, LA0V9) */
+	reg_la9310_pwr: regulator-la9310-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "la9310-pwr";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_la9310_pwr>;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&gpio1 14 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <50000>;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+};
+
+&dsp {
+	/delete-property/ memory-region;
+	status = "disabled";
+};
+
+/*
+ * PCIe -> LA9310 (Page 7, 16, 17, 18):
+ *   - epdev_on-supply: PWR_EN_LA (GPIO1_IO14)
+ *   - reset-gpio:      RST_NLM_B (NAND_DQS = GPIO3_IO14 -> U16 -> LA9310 HRESET_B)
+ *   - remove EVK disable-gpio (SD1_DATA4 = PHY1_INT) & reset-gpio (SD1_DATA5 = PHY1_RST)
+ *   - free I2C4_SCL/SDA from pinctrl_pcie so &i2c4 works
+ */
+&pcie {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_pcie_la9310>;
+	/delete-property/ disable-gpio;
+	reset-gpio = <&gpio3 14 GPIO_ACTIVE_LOW>;
+	epdev_on-supply = <&reg_la9310_pwr>;
+	status = "okay";
+	/delete-node/ wifi_wake_host;
+};
+
+/* Free GPIO1_IO14 (PWR_EN_LA) from EVK USB2_PWR pinmux */
+&usb_dwc3_1 {
+	/delete-property/ pinctrl-names;
+	/delete-property/ pinctrl-0;
+};
+
+/* Remove the EVK Type-C graph and PHY supply along with its TCPC. */
+&usb3_phy0 {
+	/delete-property/ vbus-power-supply;
+};
+
+&usb_dwc3_0 {
+	/delete-node/ port;
+};
+
+&i2c2 {
+	/delete-node/ tcpc@50;
+
+	eeprom@50 {
+		compatible = "atmel,24c32";
+		reg = <0x50>;
+		pagesize = <32>;
+	};
+};
+
+/* Enable I2C4 for SGM5355 VCXO DAC (0x0D) on Page 17 */
+&i2c4 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_i2c4>;
+	status = "okay";
+};
+
+/* Fix eth0 (&fec) PHY1 reset to real schematic pin SD1_DATA5 (GPIO2_IO07) */
+&ethphy1 {
+	reset-gpios = <&gpio2 7 GPIO_ACTIVE_LOW>;
+};
+
+/* Fix eth1 (&eqos) PHY2 reset to real schematic pin SD1_DATA6 (GPIO2_IO08), freeing SAI2_RXC (PWR_EN_GC0851) */
+&ethphy0 {
+	reset-gpios = <&gpio2 8 GPIO_ACTIVE_LOW>;
+	reset-assert-us = <10000>;
+	reset-deassert-us = <80000>;
+};
+
+/* Disable phantom EVK devices that do not exist on LP_IMX8_LA9310_V001 or conflict with board GPIOs */
+&ov5640_0 {
+	status = "disabled";
+};
+
+&adv_bridge {
+	status = "disabled";
+};
+
+&lvds_bridge {
+	status = "disabled";
+};
+
+&cameradev {
+	status = "disabled";
+};
+
+&mipi_csi_0 {
+	status = "disabled";
+};
+
+&isi_0 {
+	status = "disabled";
+};
+
+&mipi_dsi {
+	status = "disabled";
+};
+
+&lcdif1 {
+	status = "disabled";
+};
+
+&ldb {
+	status = "disabled";
+};
+
+&ldb_phy {
+	status = "disabled";
+};
+
+&lcdif2 {
+	status = "disabled";
+};
+
+&pca6416 {
+	status = "disabled";
+};
+
+&codec {
+	status = "disabled";
+};
+
+&bt_sco_codec {
+	status = "disabled";
+};
+
+&reg_audio_pwr {
+	status = "disabled";
+};
+
+&sai2 {
+	status = "disabled";
+};
+
+&sai3 {
+	status = "disabled";
+};
+
+&micfil {
+	status = "disabled";
+};
+
+&easrc {
+	status = "disabled";
+};
+
+&xcvr {
+	status = "disabled";
+};
+
+&flexcan1 {
+	status = "disabled";
+};
+
+&flexcan2 {
+	status = "disabled";
+};
+
+&reg_can1_stby {
+	status = "disabled";
+};
+
+&reg_can2_stby {
+	status = "disabled";
+};
+
+&lvds_backlight {
+	status = "disabled";
+};
+
+&pwm1 {
+	status = "disabled";
+};
+
+&pwm2 {
+	status = "disabled";
+};
+
+&pwm4 {
+	status = "disabled";
+};
+
+/* UART1 (GPS) and UART3 (SIM) each use only their own RX/TX pads. */
+&uart1 {
+	/delete-property/ fsl,uart-has-rtscts;
+};
+
+&pinctrl_uart1 {
+	fsl,pins = <
+		MX8MP_IOMUXC_UART1_RXD__UART1_DCE_RX	0x140
+		MX8MP_IOMUXC_UART1_TXD__UART1_DCE_TX	0x140
+	>;
+};
+
+&uart3 {
+	/delete-property/ fsl,uart-has-rtscts;
+};
+
+&pinctrl_uart3 {
+	fsl,pins = <
+		MX8MP_IOMUXC_UART3_RXD__UART3_DCE_RX	0x140
+		MX8MP_IOMUXC_UART3_TXD__UART3_DCE_TX	0x140
+	>;
+};
+
+&iomuxc {
+	pinctrl_clk_au5614: clkau5614grp {
+		fsl,pins = <
+			MX8MP_IOMUXC_GPIO1_IO15__GPIO1_IO15		0x140
+		>;
+	};
+
+	pinctrl_la9310_pwr: la9310pwrgrp {
+		fsl,pins = <
+			MX8MP_IOMUXC_GPIO1_IO14__GPIO1_IO14		0x16
+		>;
+	};
+
+	pinctrl_pcie_la9310: pciela9310grp {
+		fsl,pins = <
+			MX8MP_IOMUXC_NAND_DQS__GPIO3_IO14		0x140
+		>;
+	};
+
+	pinctrl_i2c4: i2c4grp {
+		fsl,pins = <
+			MX8MP_IOMUXC_I2C4_SCL__I2C4_SCL			0x400001c2
+			MX8MP_IOMUXC_I2C4_SDA__I2C4_SDA			0x400001c2
+		>;
+	};
+};
+
+&pinctrl_eqos {
+	fsl,pins = <
+		MX8MP_IOMUXC_ENET_MDC__ENET_QOS_MDC				0x2
+		MX8MP_IOMUXC_ENET_MDIO__ENET_QOS_MDIO				0x2
+		MX8MP_IOMUXC_ENET_RD0__ENET_QOS_RGMII_RD0			0x90
+		MX8MP_IOMUXC_ENET_RD1__ENET_QOS_RGMII_RD1			0x90
+		MX8MP_IOMUXC_ENET_RD2__ENET_QOS_RGMII_RD2			0x90
+		MX8MP_IOMUXC_ENET_RD3__ENET_QOS_RGMII_RD3			0x90
+		MX8MP_IOMUXC_ENET_RXC__CCM_ENET_QOS_CLOCK_GENERATE_RX_CLK	0x90
+		MX8MP_IOMUXC_ENET_RX_CTL__ENET_QOS_RGMII_RX_CTL			0x90
+		MX8MP_IOMUXC_ENET_TD0__ENET_QOS_RGMII_TD0			0x16
+		MX8MP_IOMUXC_ENET_TD1__ENET_QOS_RGMII_TD1			0x16
+		MX8MP_IOMUXC_ENET_TD2__ENET_QOS_RGMII_TD2			0x16
+		MX8MP_IOMUXC_ENET_TD3__ENET_QOS_RGMII_TD3			0x16
+		MX8MP_IOMUXC_ENET_TX_CTL__ENET_QOS_RGMII_TX_CTL			0x16
+		MX8MP_IOMUXC_ENET_TXC__CCM_ENET_QOS_CLOCK_GENERATE_TX_CLK	0x16
+		MX8MP_IOMUXC_SD1_DATA6__GPIO2_IO08				0x140
+	>;
+};
+
+&pinctrl_fec {
+	fsl,pins = <
+		MX8MP_IOMUXC_SAI1_RXD2__ENET1_MDC		0x2
+		MX8MP_IOMUXC_SAI1_RXD3__ENET1_MDIO		0x2
+		MX8MP_IOMUXC_SAI1_RXD4__ENET1_RGMII_RD0		0x90
+		MX8MP_IOMUXC_SAI1_RXD5__ENET1_RGMII_RD1		0x90
+		MX8MP_IOMUXC_SAI1_RXD6__ENET1_RGMII_RD2		0x90
+		MX8MP_IOMUXC_SAI1_RXD7__ENET1_RGMII_RD3		0x90
+		MX8MP_IOMUXC_SAI1_TXC__ENET1_RGMII_RXC		0x90
+		MX8MP_IOMUXC_SAI1_TXFS__ENET1_RGMII_RX_CTL	0x90
+		MX8MP_IOMUXC_SAI1_TXD0__ENET1_RGMII_TD0		0x16
+		MX8MP_IOMUXC_SAI1_TXD1__ENET1_RGMII_TD1		0x16
+		MX8MP_IOMUXC_SAI1_TXD2__ENET1_RGMII_TD2		0x16
+		MX8MP_IOMUXC_SAI1_TXD3__ENET1_RGMII_TD3		0x16
+		MX8MP_IOMUXC_SAI1_TXD4__ENET1_RGMII_TX_CTL	0x16
+		MX8MP_IOMUXC_SAI1_TXD5__ENET1_RGMII_TXC		0x16
+		MX8MP_IOMUXC_SD1_DATA5__GPIO2_IO07		0x140
+	>;
+};
