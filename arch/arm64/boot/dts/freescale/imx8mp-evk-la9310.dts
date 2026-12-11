@@ -192,7 +192,7 @@
 	reset-gpios = <&gpio2 7 GPIO_ACTIVE_LOW>;
 };
 
-/* Fix eth1 (&eqos) PHY2 reset to real schematic pin SD1_DATA6 (GPIO2_IO08), freeing SAI2_RXC (PWR_EN_GC0851) */
+/* Fix eth1 (&eqos) PHY2 reset to real schematic pin SD1_DATA6 (GPIO2_IO08), freeing SAI2_RXC (RF_5V_EN) */
 &ethphy0 {
 	reset-gpios = <&gpio2 8 GPIO_ACTIVE_LOW>;
 	reset-assert-us = <10000>;
@@ -335,7 +335,23 @@
 	>;
 };
 
+/* CH342F channel 1, external platform UART. */
+&uart4 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_uart4>;
+	assigned-clocks = <&clk IMX8MP_CLK_UART4>;
+	assigned-clock-parents = <&clk IMX8MP_SYS_PLL1_80M>;
+	status = "okay";
+};
+
 &iomuxc {
+	pinctrl_uart4: uart4grp {
+		fsl,pins = <
+			MX8MP_IOMUXC_UART4_RXD__UART4_DCE_RX	0x140
+			MX8MP_IOMUXC_UART4_TXD__UART4_DCE_TX	0x140
+		>;
+	};
+
 	pinctrl_clk_au5614: clkau5614grp {
 		fsl,pins = <
 			MX8MP_IOMUXC_GPIO1_IO15__GPIO1_IO15		0x140
@@ -360,6 +376,26 @@
 			MX8MP_IOMUXC_I2C4_SDA__I2C4_SDA			0x400001c2
 		>;
 	};
+};
+
+&pinctrl_hog {
+	fsl,pins = <
+		MX8MP_IOMUXC_HDMI_DDC_SCL__HDMIMIX_HDMI_SCL	0x400001c2
+		MX8MP_IOMUXC_HDMI_DDC_SDA__HDMIMIX_HDMI_SDA	0x400001c2
+		MX8MP_IOMUXC_HDMI_HPD__HDMIMIX_HDMI_HPD		0x40000010
+		MX8MP_IOMUXC_HDMI_CEC__HDMIMIX_HDMI_CEC		0x40000010
+		MX8MP_IOMUXC_SD1_DATA7__GPIO2_IO09		0x1c4
+		/* RF controls default low except RESETB, pulled up to RF_1V8 by R503 (10 kOhm). */
+		MX8MP_IOMUXC_SAI2_RXD0__GPIO4_IO23		0x106	/* PWR_EN_GC0851 */
+		MX8MP_IOMUXC_SAI2_RXC__GPIO4_IO22		0x106	/* RF_5V_EN */
+		MX8MP_IOMUXC_SD1_DATA0__GPIO2_IO02		0x106	/* RF_3V0_EN */
+		MX8MP_IOMUXC_GPIO1_IO07__GPIO1_IO07		0x16	/* RST_GC0851 */
+		MX8MP_IOMUXC_GPIO1_IO08__GPIO1_IO08		0x106	/* EN_GC0851 */
+		MX8MP_IOMUXC_GPIO1_IO05__GPIO1_IO05		0x106	/* GC_TRX */
+		MX8MP_IOMUXC_GPIO1_IO06__GPIO1_IO06		0x106	/* TX_MON */
+		MX8MP_IOMUXC_SAI5_RXD2__GPIO3_IO23		0x106	/* MIPI_RFFE_TX_CLK */
+		MX8MP_IOMUXC_SAI5_RXD3__GPIO3_IO24		0x106	/* MIPI_RFFE_TX_DATA */
+	>;
 };
 
 &pinctrl_eqos {
